@@ -1,7 +1,22 @@
 {
   "name": "geokvali-p0",
+  "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
   "assets": {
-    "directory": "./public"
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "geokvali-p0-db",
+      "database_id": "23107d41-c4cc-44ee-9ec3-35778d1f3462"
+    }
+  ],
+  "vars": {
+    "GOOGLE_CLIENT_ID": "77585804175-8v6d99j6065bf2t25hh4gi2a89v3tnab.apps.googleusercontent.com",
+    "ADMIN_EMAILS": "Geokvali.info@gmail.com"
   }
 }

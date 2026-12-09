@@ -3,26 +3,72 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>GEOKVALI P0-T1</title>
+<title>GEOKVALI P0-T2</title>
 <style>
   body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
          font-family: Arial, sans-serif; background: #0f4c4c; color: #fff; text-align: center; padding: 16px; box-sizing: border-box; }
-  .card { max-width: 420px; }
+  .card { max-width: 420px; width: 100%; }
   h1 { margin: 0 0 8px; color: #e8c15a; }
-  p { margin: 6px 0; line-height: 1.5; }
-  .info { margin-top: 16px; font-size: 14px; opacity: .85; }
+  p { margin: 8px 0; line-height: 1.5; }
+  button { font-size: 16px; padding: 12px 20px; margin: 8px 4px; border: 0; border-radius: 8px;
+           background: #e8c15a; color: #0f4c4c; font-weight: bold; cursor: pointer; }
+  button.secondary { background: transparent; color: #fff; border: 1px solid #fff; }
+  .box { margin-top: 16px; padding: 12px; border-radius: 8px; background: rgba(255,255,255,.1); font-size: 14px; text-align: left; word-break: break-word; }
+  .hidden { display: none; }
 </style>
 </head>
 <body>
   <div class="card">
     <h1>GEOKVALI</h1>
-    <p>P0-T1 ტესტი: საიტი გაიხსნა ✔</p>
-    <div class="info" id="info"></div>
+    <p>P0-T2 ტესტი: Google-ით შესვლა</p>
+    <div id="out" class="box">იტვირთება…</div>
+    <div>
+      <button id="in" class="hidden">Google-ით შესვლა</button>
+      <button id="outBtn" class="secondary hidden">გამოსვლა</button>
+    </div>
   </div>
   <script>
-    var t = 'ontouchstart' in window ? 'სენსორული ეკრანი' : 'მაუსი / კურსორი';
-    document.getElementById('info').innerHTML =
-      'ეკრანი: ' + window.innerWidth + ' × ' + window.innerHeight + '<br>შეყვანა: ' + t;
+    var out = document.getElementById('out');
+    var btnIn = document.getElementById('in');
+    var btnOut = document.getElementById('outBtn');
+
+    function show(el, yes) { el.classList.toggle('hidden', !yes); }
+
+    function load() {
+      fetch('/api/me', { credentials: 'same-origin' })
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+          if (d.signedIn) {
+            out.textContent = 'შესული ხარ: ' + d.name + ' (' + d.email + ') — ადმინი: ' + (d.isAdmin ? 'დიახ' : 'არა');
+          } else {
+            out.textContent = 'ჯერ არ ხარ შესული';
+          }
+          show(btnIn, !d.signedIn);
+          show(btnOut, d.signedIn);
+        })
+        .catch(function (e) { out.textContent = 'შეცდომა: ' + e; });
+    }
+
+    btnIn.addEventListener('click', function () {
+      fetch('/api/auth/sign-in/social', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ provider: 'google', callbackURL: '/' })
+      })
+        .then(function (r) { return r.json(); })
+        .then(function (d) { if (d.url) { location.href = d.url; } else { out.textContent = 'შეცდომა: ' + JSON.stringify(d); } })
+        .catch(function (e) { out.textContent = 'შეცდომა: ' + e; });
+    });
+
+    btnOut.addEventListener('click', function () {
+      fetch('/api/auth/sign-out', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '{}'
+      }).then(load);
+    });
+
+    load();
   </script>
 </body>
 </html>

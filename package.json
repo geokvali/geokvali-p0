@@ -1,0 +1,14 @@
+{
+  "name": "geokvali-p0",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "better-auth": "1.7.30",
+    "kysely": "0.29.9",
+    "kysely-d1": "0.4.0"
+  },
+  "devDependencies": {
+    "wrangler": "4.172.1"
+  }
+}
