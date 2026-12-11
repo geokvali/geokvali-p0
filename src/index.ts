@@ -40,6 +40,35 @@ export default {
     const url = new URL(request.url);
     const auth = createAuth(env, url.origin);
 
+    // დიაგნოსტიკა (მხოლოდ P0 ტესტისთვის): ვამოწმებთ რა გვაკლია, საიდუმლო მნიშვნელობების გარეშე
+    if (url.pathname === "/api/diag") {
+      const out: Record<string, unknown> = {
+        hasBetterAuthSecret: !!env.BETTER_AUTH_SECRET,
+        betterAuthSecretLength: String(env.BETTER_AUTH_SECRET || "").length,
+        hasGoogleClientSecret: !!env.GOOGLE_CLIENT_SECRET,
+        hasGoogleClientId: !!env.GOOGLE_CLIENT_ID,
+        hasDb: !!env.DB,
+        origin: url.origin,
+      };
+      try {
+        const r = await env.DB.prepare("select count(*) as n from user").first();
+        out.userRows = r && (r as any).n;
+      } catch (e) {
+        out.dbError = String(e);
+      }
+      try {
+        const r: any = await auth.api.signInSocial({
+          body: { provider: "google", callbackURL: "/" },
+          headers: request.headers,
+        });
+        out.signInOk = !!(r && r.url);
+      } catch (e: any) {
+        out.signInError = String((e && (e.message || e.body?.message)) || e);
+        out.signInStatus = e && (e.status || e.statusCode);
+      }
+      return json(out);
+    }
+
     // Better Auth: /api/auth/* (Google-ით შესვლა, გამოსვლა, სესია)
     if (url.pathname.startsWith("/api/auth/")) {
       return auth.handler(request);
