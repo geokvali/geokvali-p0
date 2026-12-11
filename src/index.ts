@@ -1,6 +1,7 @@
 import { betterAuth } from "better-auth";
 import { Kysely } from "kysely";
 import { D1Dialect } from "kysely-d1";
+import { haversineKm, baseLoss, yearMax, YEAR_MIN } from "./game";
 
 interface Env {
   DB: any;
@@ -48,9 +49,80 @@ function json(data: unknown, status = 200): Response {
   });
 }
 
+
+// სატესტო რაუნდი: სწორი პასუხი მხოლოდ სერვერზეა და გამოიგზავნება მხოლოდ პასუხის მიღების შემდეგ
+const TEST_ROUND = { lat: 41.6934, lng: 44.8015, year: 2000 }; // TEST მონაცემი, რეალური რესურსი არ არის
+
+function badRequest(code: string): Response {
+  return json({ error: code }, 400);
+}
+
+function isNum(v: unknown): v is number {
+  return typeof v === "number" && Number.isFinite(v);
+}
+
+async function readJson(request: Request): Promise<any | null> {
+  try {
+    return await request.json();
+  } catch {
+    return null;
+  }
+}
+
+async function handleP0(request: Request, url: URL): Promise<Response> {
+  const path = url.pathname;
+
+  // რაუნდის დაწყება: სწორ კოორდინატს, წელს ან სხვა ნიშანს არ შეიცავს
+  if (path === "/api/p0/round" && request.method === "GET") {
+    return json({ roundId: "test-1", slider: true, yearMin: YEAR_MIN, yearMax: yearMax() });
+  }
+
+  // პასუხის გაგზავნა: ახლა ვაბრუნებთ შედეგს და სწორ პასუხს
+  if (path === "/api/p0/guess" && request.method === "POST") {
+    const b = await readJson(request);
+    if (!b || b.roundId !== "test-1") return badRequest("INVALID_ROUND");
+    if (!isNum(b.lat) || b.lat < -90 || b.lat > 90) return badRequest("INVALID_LAT");
+    if (!isNum(b.lng) || b.lng < -180 || b.lng > 180) return badRequest("INVALID_LNG");
+    if (!Number.isInteger(b.year) || b.year === 0 || b.year < YEAR_MIN || b.year > yearMax()) {
+      return badRequest("INVALID_YEAR");
+    }
+    const distanceKm = haversineKm(b.lat, b.lng, TEST_ROUND.lat, TEST_ROUND.lng);
+    const loss = baseLoss(distanceKm, b.year, TEST_ROUND.year);
+    return json({ distanceKm, ...loss, answer: TEST_ROUND });
+  }
+
+  // ფორმულების პირდაპირი შემოწმება (მისაღები ტესტები T-01…T-03)
+  if (path === "/api/p0/calc" && request.method === "POST") {
+    const b = await readJson(request);
+    if (!b) return badRequest("INVALID_BODY");
+    let distanceKm: number;
+    if (isNum(b.distanceKm) && b.distanceKm >= 0) {
+      distanceKm = b.distanceKm;
+    } else if (isNum(b.lat1) && isNum(b.lng1) && isNum(b.lat2) && isNum(b.lng2)) {
+      distanceKm = haversineKm(b.lat1, b.lng1, b.lat2, b.lng2);
+    } else {
+      return badRequest("INVALID_DISTANCE");
+    }
+    const yearA = b.yearA === undefined || b.yearA === null ? null : b.yearA;
+    const yearB = b.yearB === undefined || b.yearB === null ? null : b.yearB;
+    try {
+      return json({ distanceKm, ...baseLoss(distanceKm, yearA, yearB) });
+    } catch {
+      return badRequest("INVALID_YEAR");
+    }
+  }
+
+  return json({ error: "NOT_FOUND" }, 404);
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+
+    // ---- P0-T3: სერვერული გამოთვლა (მხოლოდ ტესტისთვის) ----
+    if (url.pathname.startsWith("/api/p0/")) {
+      return handleP0(request, url);
+    }
 
     // Better Auth: /api/auth/* (Google-ით შესვლა, გამოსვლა, სესია)
     if (url.pathname.startsWith("/api/auth/")) {

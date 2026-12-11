@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="ka">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GEOKVALI P0-T3</title>
+<style>
+  body { margin: 0; padding: 16px; font-family: Arial, sans-serif; background: #0f4c4c; color: #fff; }
+  .wrap { max-width: 860px; margin: 0 auto; }
+  h1 { color: #e8c15a; margin: 0 0 4px; }
+  p { line-height: 1.5; }
+  button { font-size: 16px; padding: 12px 20px; border: 0; border-radius: 8px; background: #e8c15a; color: #0f4c4c; font-weight: bold; cursor: pointer; }
+  table { width: 100%; border-collapse: collapse; margin-top: 16px; font-size: 14px; }
+  th, td { text-align: left; padding: 8px; border-bottom: 1px solid rgba(255,255,255,.2); vertical-align: top; word-break: break-word; }
+  .ok { color: #7be0a0; font-weight: bold; }
+  .bad { color: #ff8a8a; font-weight: bold; }
+  #summary { margin-top: 16px; font-size: 18px; font-weight: bold; }
+  pre { background: rgba(0,0,0,.25); padding: 12px; border-radius: 8px; overflow-x: auto; white-space: pre-wrap; word-break: break-word; font-size: 13px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>GEOKVALI — P0-T3</h1>
+  <p>სერვერული გამოთვლა: მანძილი, წლის სხვაობა და base_loss. შემოწმება ხდება სერვერზე (Worker), არა ბრაუზერში.</p>
+  <button id="run">ტესტების გაშვება</button>
+  <div id="summary"></div>
+  <table id="tbl" style="display:none">
+    <thead><tr><th>ტესტი</th><th>მოსალოდნელი</th><th>მიღებული</th><th></th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+  <h3>რაუნდის დაწყების ნედლი პასუხი (არ უნდა შეიცავდეს სწორ პასუხს):</h3>
+  <pre id="raw">—</pre>
+</div>
+<script>
+  function postJson(path, body) {
+    return fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+      .then(function (r) { return r.json().then(function (j) { return { status: r.status, body: j }; }); });
+  }
+
+  function same(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
+
+  async function runTests() {
+    var results = [];
+    function add(name, expected, got, ok) {
+      results.push({ name: name, expected: expected, got: got, ok: ok });
+    }
+
+    // T-01: 1.234 კმ + წლის სხვაობა 30  ->  geo_loss 12, base_loss 42
+    var t1 = await postJson('/api/p0/calc', { distanceKm: 1.234, yearA: 1000, yearB: 1030 });
+    var g1 = [t1.body.geoLoss, t1.body.yearLoss, t1.body.baseLoss];
+    add('T-01 დანაკარგი (1.234 კმ, 30 წელი)', '12 / 30 / 42', g1.join(' / '), same(g1, [12, 30, 42]));
+
+    // T-02: 50-მეტრიანი ზღვარი
+    var a = await postJson('/api/p0/calc', { distanceKm: 0.049 });
+    add('T-02 0.049 კმ', 'geo_loss = 0', 'geo_loss = ' + a.body.geoLoss, a.body.geoLoss === 0);
+    var b = await postJson('/api/p0/calc', { distanceKm: 0.05 });
+    add('T-02 0.050 კმ', 'geo_loss = 1', 'geo_loss = ' + b.body.geoLoss, b.body.geoLoss === 1);
+
+    // T-03: წლის სხვაობა
+    var cases = [[-1, 1, 1], [-100, 50, 149], [1000, 1050, 50], [-500, -450, 50]];
+    for (var i = 0; i < cases.length; i++) {
+      var c = cases[i];
+      var r = await postJson('/api/p0/calc', { distanceKm: 0, yearA: c[0], yearB: c[1] });
+      add('T-03 წლები (' + c[0] + ', ' + c[1] + ')', String(c[2]), String(r.body.yearLoss), r.body.yearLoss === c[2]);
+    }
+
+    // დამატებითი: ცნობილი მანძილი (0°,0° -> 0°,1°) ≈ 111.19 კმ
+    var h = await postJson('/api/p0/calc', { lat1: 0, lng1: 0, lat2: 0, lng2: 1 });
+    var hk = h.body.distanceKm;
+    add('მანძილი 0°,0° → 0°,1°', '≈ 111.19 კმ', String(hk), Math.abs(hk - 111.19) < 0.01);
+
+    // დამატებითი: წლის გარეშე რესურსი -> წლის დანაკარგი 0
+    var n = await postJson('/api/p0/calc', { distanceKm: 2, yearA: 500, yearB: null });
+    add('წლის გარეშე რესურსი', 'year_loss = 0, base_loss = 20', 'year_loss = ' + n.body.yearLoss + ', base_loss = ' + n.body.baseLoss, n.body.yearLoss === 0 && n.body.baseLoss === 20);
+
+    // დამატებითი: წელი 0 არ მიიღება
+    var z = await postJson('/api/p0/calc', { distanceKm: 1, yearA: 0, yearB: 5 });
+    add('წელი 0 არ მიიღება', 'HTTP 400', 'HTTP ' + z.status, z.status === 400);
+
+    // T-39 (მცირე): რაუნდის დაწყების პასუხი სწორ პასუხს არ შეიცავს
+    var roundResp = await fetch('/api/p0/round');
+    var roundText = await roundResp.text();
+    document.getElementById('raw').textContent = roundText;
+    var leaked = /lat|lng|answer|center|41\.69|44\.80|2000/i.test(roundText);
+    add('რაუნდის დაწყება სწორ პასუხს არ შეიცავს', 'არ შეიცავს', leaked ? 'შეიცავს!' : 'არ შეიცავს', !leaked);
+
+    // პასუხის გაგზავნა: შედეგი და სწორი პასუხი მხოლოდ ახლა ჩანს
+    var gs = await postJson('/api/p0/guess', { roundId: 'test-1', lat: 0, lng: 0, year: 1500 });
+    var gb = gs.body;
+    var consistent = gs.status === 200 && gb.baseLoss === gb.geoLoss + gb.yearLoss && gb.distanceKm > 1000 && !!gb.answer;
+    add('პასუხის გაგზავნა: შედეგი და სწორი პასუხი', 'სწორი პასუხი ახლა ჩანს, ჯამი ემთხვევა', 'HTTP ' + gs.status + ', base_loss = ' + gb.baseLoss, consistent);
+
+    // არასწორი მონაცემი უარყოფილია
+    var bad = await postJson('/api/p0/guess', { roundId: 'test-1', lat: 999, lng: 0, year: 1500 });
+    add('არასწორი კოორდინატი უარყოფილია', 'HTTP 400', 'HTTP ' + bad.status, bad.status === 400);
+
+    return results;
+  }
+
+  function render(results) {
+    var rows = document.getElementById('rows');
+    rows.innerHTML = '';
+    var passed = 0;
+    results.forEach(function (r) {
+      if (r.ok) passed++;
+      var tr = document.createElement('tr');
+      [r.name, r.expected, r.got].forEach(function (t) {
+        var td = document.createElement('td');
+        td.textContent = t;
+        tr.appendChild(td);
+      });
+      var st = document.createElement('td');
+      st.textContent = r.ok ? '✔' : '✘';
+      st.className = r.ok ? 'ok' : 'bad';
+      tr.appendChild(st);
+      rows.appendChild(tr);
+    });
+    document.getElementById('tbl').style.display = '';
+    var s = document.getElementById('summary');
+    s.textContent = 'შედეგი: ' + passed + ' / ' + results.length + (passed === results.length ? ' — ყველა ტესტი გავიდა ✔' : ' — არის შეცდომები ✘');
+    s.className = passed === results.length ? 'ok' : 'bad';
+  }
+
+  document.getElementById('run').addEventListener('click', function () {
+    document.getElementById('summary').textContent = 'მიმდინარეობს…';
+    runTests().then(render).catch(function (e) {
+      document.getElementById('summary').textContent = 'შეცდომა: ' + e;
+    });
+  });
+</script>
+</body>
+</html>
