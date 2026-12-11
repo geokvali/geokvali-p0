@@ -11,7 +11,11 @@ interface Env {
   ADMIN_EMAILS: string;
 }
 
-function createAuth(env: Env, origin: string) {
+// Better Auth-ს ვაგებთ ერთხელ და ვიყენებთ ყველა მომდევნო მოთხოვნაზე
+// (ყოველ მოთხოვნაზე თავიდან აგება CPU-ს ართმევდა).
+const authCache = new Map<string, ReturnType<typeof buildAuth>>();
+
+function buildAuth(env: Env, origin: string) {
   return betterAuth({
     baseURL: origin,
     secret: env.BETTER_AUTH_SECRET,
@@ -28,6 +32,15 @@ function createAuth(env: Env, origin: string) {
   });
 }
 
+function getAuth(env: Env, origin: string) {
+  let auth = authCache.get(origin);
+  if (!auth) {
+    auth = buildAuth(env, origin);
+    authCache.set(origin, auth);
+  }
+  return auth;
+}
+
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
     status,
@@ -38,45 +51,19 @@ function json(data: unknown, status = 200): Response {
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
-    const auth = createAuth(env, url.origin);
-
-    // დიაგნოსტიკა (მხოლოდ P0 ტესტისთვის): ვამოწმებთ რა გვაკლია, საიდუმლო მნიშვნელობების გარეშე
-    if (url.pathname === "/api/diag") {
-      const out: Record<string, unknown> = {
-        hasBetterAuthSecret: !!env.BETTER_AUTH_SECRET,
-        betterAuthSecretLength: String(env.BETTER_AUTH_SECRET || "").length,
-        hasGoogleClientSecret: !!env.GOOGLE_CLIENT_SECRET,
-        hasGoogleClientId: !!env.GOOGLE_CLIENT_ID,
-        hasDb: !!env.DB,
-        origin: url.origin,
-      };
-      try {
-        const r = await env.DB.prepare("select count(*) as n from user").first();
-        out.userRows = r && (r as any).n;
-      } catch (e) {
-        out.dbError = String(e);
-      }
-      try {
-        const r: any = await auth.api.signInSocial({
-          body: { provider: "google", callbackURL: "/" },
-          headers: request.headers,
-        });
-        out.signInOk = !!(r && r.url);
-      } catch (e: any) {
-        out.signInError = String((e && (e.message || e.body?.message)) || e);
-        out.signInStatus = e && (e.status || e.statusCode);
-      }
-      return json(out);
-    }
 
     // Better Auth: /api/auth/* (Google-ით შესვლა, გამოსვლა, სესია)
     if (url.pathname.startsWith("/api/auth/")) {
-      return auth.handler(request);
+      return getAuth(env, url.origin).handler(request);
     }
 
     // ვინ ვარ შესული და ვარ თუ არა ადმინი
     if (url.pathname === "/api/me") {
-      const session = await auth.api.getSession({ headers: request.headers });
+      // თუ სესიის ქუქი საერთოდ არ არის, ბაზასა და Better Auth-ს არც ვეხებით
+      const cookie = request.headers.get("cookie") || "";
+      if (!cookie.includes("session_token")) return json({ signedIn: false });
+
+      const session = await getAuth(env, url.origin).api.getSession({ headers: request.headers });
       if (!session) return json({ signedIn: false });
       const email = String(session.user.email || "").toLowerCase();
       const admins = String(env.ADMIN_EMAILS || "")
