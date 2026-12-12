@@ -1,12 +1,14 @@
 import { betterAuth } from "better-auth";
 import { Kysely } from "kysely";
 import { D1Dialect } from "kysely-d1";
+import { handleImages } from "./images";
 import { haversineKm, baseLoss, yearMax, YEAR_MIN, TEST_ROUND } from "./game";
 
 export { DuelRoom } from "./duel";
 
 interface Env {
   DB: any;
+  IMG_DB: any;
   DUEL: any;
   ASSETS: { fetch: (request: Request) => Promise<Response> };
   GOOGLE_CLIENT_ID: string;
@@ -45,6 +47,17 @@ function getAuth(env: Env, origin: string) {
   return auth;
 }
 
+
+async function isAdminRequest(request: Request, env: Env, origin: string): Promise<boolean> {
+  const cookie = request.headers.get("cookie") || "";
+  if (!cookie.includes("session_token")) return false;
+  const session = await getAuth(env, origin).api.getSession({ headers: request.headers });
+  if (!session) return false;
+  const email = String(session.user.email || "").toLowerCase();
+  const admins = String(env.ADMIN_EMAILS || "").split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
+  return !!session.user.emailVerified && admins.includes(email);
+}
+
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
     status,
@@ -73,6 +86,11 @@ async function readJson(request: Request): Promise<any | null> {
 
 async function handleP0(request: Request, url: URL, env: Env): Promise<Response> {
   const path = url.pathname;
+
+  // P0-T6: სურათები D1-დან
+  if (path.startsWith("/api/p0/img") || path === "/api/p0/cachetest") {
+    return handleImages(request, url, env, () => isAdminRequest(request, env, url.origin));
+  }
 
   // P0-T4: დუელის ოთახი (WebSocket) — ოთახის კოდი = Durable Object-ის სახელი
   const duel = path.match(/^\/api\/p0\/duel\/([A-Za-z0-9-]{3,32})$/);

@@ -24,6 +24,11 @@
       "binding": "DB",
       "database_name": "geokvali-p0-db",
       "database_id": "23107d41-c4cc-44ee-9ec3-35778d1f3462"
+    },
+    {
+      "binding": "IMG_DB",
+      "database_name": "geokvali-p0-images",
+      "database_id": "1e860b06-30ff-4e4a-a2ea-4b117253011c"
     }
   ],
   "vars": {

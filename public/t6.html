@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="ka">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GEOKVALI P0-T6</title>
+<style>
+  body { margin: 0; padding: 16px; font-family: Arial, sans-serif; background: #0f4c4c; color: #fff; }
+  .wrap { max-width: 820px; margin: 0 auto; }
+  h1 { color: #e8c15a; margin: 0 0 4px; }
+  h3 { color: #e8c15a; margin: 0 0 8px; }
+  .card { background: rgba(255,255,255,.08); border-radius: 10px; padding: 12px; margin-top: 12px; }
+  button { font-size: 15px; padding: 10px 14px; margin: 4px 6px 4px 0; border: 0; border-radius: 8px; background: #e8c15a; color: #0f4c4c; font-weight: bold; cursor: pointer; }
+  button.sec { background: transparent; color: #fff; border: 1px solid #fff; }
+  button:disabled { opacity: .4; cursor: default; }
+  input[type=number] { font-size: 16px; padding: 8px; border-radius: 6px; border: 0; width: 90px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 8px; }
+  th, td { text-align: left; padding: 6px; border-bottom: 1px solid rgba(255,255,255,.2); vertical-align: top; }
+  img { max-width: 100%; max-height: 220px; border-radius: 8px; margin-top: 8px; }
+  #log { font-family: monospace; font-size: 12px; white-space: pre-wrap; word-break: break-word; background: rgba(0,0,0,.3); padding: 8px; border-radius: 8px; max-height: 200px; overflow-y: auto; }
+  .ok { color: #7be0a0; } .bad { color: #ff8a8a; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>GEOKVALI — P0-T6</h1>
+  <p>სურათი D1 ბაზიდან: ბრაუზერში შეკუმშვა, ატვირთვა და 100-ჯერ ჩატვირთვა წაკითხვის სხვადასხვა გზით.</p>
+
+  <div class="card">
+    <h3>1. შესვლა</h3>
+    <div id="who">—</div>
+    <button id="signin" style="display:none">Google-ით შესვლა</button>
+  </div>
+
+  <div class="card">
+    <h3>2. სურათის შეკუმშვა და ატვირთვა</h3>
+    <input type="file" id="file" accept="image/*">
+    <div id="cinfo" style="margin-top:8px;font-size:14px"></div>
+    <img id="preview" alt="" style="display:none">
+    <div><button id="upload" disabled>ატვირთვა</button></div>
+    <div id="uinfo" style="font-size:14px"></div>
+  </div>
+
+  <div class="card">
+    <h3>3. 100 ჩატვირთვა</h3>
+    <div>სურათის ID: <input type="number" id="imgid" min="1"> <span id="imgs" style="font-size:13px;opacity:.8"></span></div>
+    <button data-m="blob" class="run">A: BLOB (100)</button>
+    <button data-m="b64bin" class="run">B: base64 → ბაიტები (100)</button>
+    <button data-m="b64text" class="run">C: base64 ტექსტად (100)</button>
+    <button data-m="cache" class="run">D: ბრაუზერის ქეში (100)</button>
+    <button id="all" class="sec">ყველა ზედიზედ (A, B, C, D)</button>
+    <button id="cachetest" class="sec">Cloudflare ქეშის შემოწმება</button>
+    <div id="prog" style="font-size:14px;margin-top:6px"></div>
+    <table id="res" style="display:none">
+      <thead><tr><th>ტესტი</th><th>N</th><th>სულ (წმ)</th><th>მინ</th><th>მედიანა</th><th>p95</th><th>მაქს (ms)</th><th>ზომა (KB)</th><th>დეტალი</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <img id="shown" alt="" style="display:none">
+  </div>
+
+  <div class="card"><h3>ჟურნალი</h3><div id="log"></div></div>
+</div>
+<script>
+  var $ = function (id) { return document.getElementById(id); };
+  var compressed = null;
+
+  function log(t) { var d = new Date(); $('log').textContent += '[' + d.toTimeString().slice(0, 8) + '] ' + t + '\n'; $('log').scrollTop = $('log').scrollHeight; }
+  function kb(n) { return (n / 1024).toFixed(1); }
+
+  // ---- 1. შესვლა ----
+  function loadMe() {
+    fetch('/api/me').then(function (r) { return r.json(); }).then(function (d) {
+      if (d.signedIn) {
+        $('who').textContent = d.name + ' (' + d.email + ') — ადმინი: ' + (d.isAdmin ? 'დიახ' : 'არა');
+        $('signin').style.display = 'none';
+      } else {
+        $('who').textContent = 'არ ხარ შესული';
+        $('signin').style.display = '';
+      }
+    });
+  }
+  $('signin').addEventListener('click', function () {
+    fetch('/api/auth/sign-in/social', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ provider: 'google', callbackURL: '/t6.html' }) })
+      .then(function (r) { return r.json(); }).then(function (d) { if (d.url) location.href = d.url; });
+  });
+
+  // ---- 2. შეკუმშვა ----
+  function toBlob(canvas, type, q) {
+    return new Promise(function (res) { canvas.toBlob(res, type, q); });
+  }
+
+  async function compress(file) {
+    var t0 = performance.now();
+    var bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
+    var sizes = [1600, 1280, 1024, 800];
+    var qs = [0.85, 0.75, 0.65, 0.55, 0.45, 0.35];
+    var types = ['image/webp', 'image/jpeg'];
+    var webpWorks = true;
+    for (var ti = 0; ti < types.length; ti++) {
+      var type = types[ti];
+      if (type === 'image/webp' && !webpWorks) continue;
+      for (var si = 0; si < sizes.length; si++) {
+        var scale = Math.min(1, sizes[si] / Math.max(bmp.width, bmp.height));
+        var w = Math.round(bmp.width * scale), h = Math.round(bmp.height * scale);
+        var c = document.createElement('canvas'); c.width = w; c.height = h;
+        c.getContext('2d').drawImage(bmp, 0, 0, w, h);
+        for (var qi = 0; qi < qs.length; qi++) {
+          var b = await toBlob(c, type, qs[qi]);
+          if (!b) continue;
+          if (type === 'image/webp' && b.type !== 'image/webp') { webpWorks = false; break; }
+          if (b.size <= 150 * 1024) {
+            return { blob: b, type: b.type, q: qs[qi], w: w, h: h, ms: Math.round(performance.now() - t0), webpWorks: webpWorks };
+          }
+        }
+        if (type === 'image/webp' && !webpWorks) break;
+      }
+    }
+    return null;
+  }
+
+  $('file').addEventListener('change', async function () {
+    var f = this.files[0];
+    if (!f) return;
+    $('cinfo').textContent = 'მიმდინარეობს შეკუმშვა…';
+    $('upload').disabled = true; $('uinfo').textContent = '';
+    try {
+      var r = await compress(f);
+      if (!r) { $('cinfo').textContent = '✘ 150 KB-მდე ვერ შევკუმშეთ.'; return; }
+      compressed = r;
+      var note = r.type === 'image/webp' ? 'WebP ✔' : 'ამ ბრაუზერმა WebP ვერ შექმნა, გამოვიყენეთ ' + r.type;
+      $('cinfo').textContent = 'ორიგინალი: ' + f.type + ', ' + kb(f.size) + ' KB → ' + r.type + ', ' + kb(r.blob.size) + ' KB, ' + r.w + '×' + r.h + ', ხარისხი ' + r.q + ', ' + r.ms + ' ms. ' + note;
+      var url = URL.createObjectURL(r.blob);
+      $('preview').src = url; $('preview').style.display = '';
+      $('upload').disabled = false;
+      log('შეკუმშვა: ' + f.type + ' ' + kb(f.size) + ' KB → ' + r.type + ' ' + kb(r.blob.size) + ' KB (' + r.ms + ' ms)');
+    } catch (e) {
+      $('cinfo').textContent = '✘ ფაილი ვერ წავიკითხეთ: ' + e;
+    }
+  });
+
+  $('upload').addEventListener('click', async function () {
+    $('uinfo').textContent = 'იტვირთება…';
+    var resp = await fetch('/api/p0/img/upload', { method: 'POST', headers: { 'content-type': compressed.type }, body: compressed.blob });
+    var j = await resp.json();
+    if (resp.ok) {
+      $('uinfo').className = 'ok';
+      $('uinfo').textContent = '✔ ატვირთულია. ID = ' + j.id + ', ' + kb(j.size) + ' KB, ' + j.mime;
+      $('imgid').value = j.id;
+      log('ატვირთვა: ID ' + j.id);
+      listImages();
+    } else {
+      $('uinfo').className = 'bad';
+      $('uinfo').textContent = '✘ შეცდომა (' + resp.status + '): ' + JSON.stringify(j);
+    }
+  });
+
+  function listImages() {
+    fetch('/api/p0/imglist').then(function (r) { return r.json(); }).then(function (d) {
+      $('imgs').textContent = d.images.length ? 'ბაზაში: ' + d.images.map(function (i) { return '#' + i.id + ' (' + kb(i.size) + ' KB)'; }).join(', ') : 'ბაზაში სურათი ჯერ არ არის';
+      if (!$('imgid').value && d.images.length) $('imgid').value = d.images[0].id;
+    });
+  }
+
+  // ---- 3. 100 ჩატვირთვა ----
+  function pct(sorted, p) { return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))]; }
+
+  async function runLoad(kind, n) {
+    var id = parseInt($('imgid').value, 10);
+    if (!id) { alert('ჯერ სურათი ატვირთე ან მიუთითე ID'); return null; }
+    var times = [], bytes = 0, extra = {}, lastBlobUrl = null, mime = 'image/webp';
+    var mode = kind === 'cache' ? 'blob' : kind;
+    for (var i = 1; i <= n; i++) {
+      var url = '/api/p0/img/' + id + '?m=' + mode + (kind === 'cache' ? '&c=1' : '&n=' + i);
+      var t0 = performance.now();
+      var resp = await fetch(url, { cache: kind === 'cache' ? 'default' : 'no-store' });
+      var data;
+      if (mode === 'b64text') {
+        var txt = await resp.text();
+        data = txt.length;
+        mime = resp.headers.get('x-mime') || mime;
+        if (i === n) { var bin = atob(txt); var u = new Uint8Array(bin.length); for (var k = 0; k < bin.length; k++) u[k] = bin.charCodeAt(k); lastBlobUrl = URL.createObjectURL(new Blob([u], { type: mime })); }
+      } else {
+        var buf = await resp.arrayBuffer();
+        data = buf.byteLength;
+        if (i === n) lastBlobUrl = URL.createObjectURL(new Blob([buf], { type: resp.headers.get('content-type') || 'image/webp' }));
+      }
+      times.push(performance.now() - t0);
+      bytes += data;
+      ['x-blob-kind', 'x-decode', 'x-d1-ms'].forEach(function (h) {
+        var v = resp.headers.get(h);
+        if (v !== null) { extra[h] = extra[h] || {}; extra[h][v] = (extra[h][v] || 0) + 1; }
+      });
+      if (i % 10 === 0) $('prog').textContent = kind + ': ' + i + ' / ' + n;
+    }
+    var s = times.slice().sort(function (a, b) { return a - b; });
+    var total = times.reduce(function (a, b) { return a + b; }, 0);
+    var detail = Object.keys(extra).map(function (h) {
+      if (h === 'x-d1-ms') {
+        var arr = []; Object.keys(extra[h]).forEach(function (v) { for (var j = 0; j < extra[h][v]; j++) arr.push(Number(v)); });
+        arr.sort(function (a, b) { return a - b; });
+        return 'D1 (სერვერზე) მედიანა ' + arr[Math.floor(arr.length / 2)] + ' ms, მაქს ' + arr[arr.length - 1];
+      }
+      return h.replace('x-', '') + ': ' + Object.keys(extra[h]).map(function (v) { return v + '×' + extra[h][v]; }).join(', ');
+    }).join('; ');
+    if (kind === 'cache') detail = 'ბრაუზერის ქეშით. ' + detail;
+    var names = { blob: 'A: BLOB', b64bin: 'B: base64→ბაიტები', b64text: 'C: base64 ტექსტი', cache: 'D: ბრაუზერის ქეში' };
+    var tr = document.createElement('tr');
+    [names[kind], n, (total / 1000).toFixed(2), s[0].toFixed(0), s[Math.floor(s.length / 2)].toFixed(0), pct(s, 0.95).toFixed(0), s[s.length - 1].toFixed(0), kb(bytes / n), detail].forEach(function (t) {
+      var td = document.createElement('td'); td.textContent = t; tr.appendChild(td);
+    });
+    $('rows').appendChild(tr);
+    $('res').style.display = '';
+    if (lastBlobUrl) { $('shown').src = lastBlobUrl; $('shown').style.display = ''; }
+    log(names[kind] + ': ' + n + ' ჩატვირთვა დასრულდა, სულ ' + (total / 1000).toFixed(2) + ' წმ');
+    $('prog').textContent = '';
+    return true;
+  }
+
+  document.querySelectorAll('button.run').forEach(function (b) {
+    b.addEventListener('click', function () { runLoad(b.getAttribute('data-m'), 100); });
+  });
+  $('all').addEventListener('click', async function () {
+    for (var k of ['blob', 'b64bin', 'b64text', 'cache']) { var ok = await runLoad(k, 100); if (!ok) break; }
+  });
+  $('cachetest').addEventListener('click', function () {
+    fetch('/api/p0/cachetest').then(function (r) { return r.json(); }).then(function (d) {
+      log('Cloudflare ქეშის API ' + d.host + '-ზე: ' + (d.cacheApiWorks ? 'მუშაობს ✔' : 'არ მუშაობს ✘') + (d.error ? ' (' + d.error + ')' : ''));
+    });
+  });
+
+  loadMe(); listImages();
+</script>
+</body>
+</html>
