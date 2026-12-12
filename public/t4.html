@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="ka">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GEOKVALI P0-T4</title>
+<style>
+  body { margin: 0; padding: 16px; font-family: Arial, sans-serif; background: #0f4c4c; color: #fff; }
+  .wrap { max-width: 760px; margin: 0 auto; }
+  h1 { color: #e8c15a; margin: 0 0 4px; }
+  h3 { margin: 18px 0 6px; color: #e8c15a; }
+  .card { background: rgba(255,255,255,.08); border-radius: 10px; padding: 12px; margin-top: 12px; }
+  label { display: inline-block; margin: 4px 10px 4px 0; font-size: 14px; }
+  input[type=text], input[type=number] { font-size: 16px; padding: 8px; border-radius: 6px; border: 0; width: 140px; }
+  button { font-size: 16px; padding: 10px 16px; margin: 4px 6px 4px 0; border: 0; border-radius: 8px; background: #e8c15a; color: #0f4c4c; font-weight: bold; cursor: pointer; }
+  button.sec { background: transparent; color: #fff; border: 1px solid #fff; }
+  button:disabled { opacity: .4; cursor: default; }
+  .big { font-size: 22px; font-weight: bold; }
+  #log { background: rgba(0,0,0,.3); border-radius: 8px; padding: 10px; font-family: monospace; font-size: 12px; max-height: 280px; overflow-y: auto; white-space: pre-wrap; word-break: break-word; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  td, th { text-align: left; padding: 6px; border-bottom: 1px solid rgba(255,255,255,.2); }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>GEOKVALI — P0-T4</h1>
+  <p>დუელის ოთახი: ორი მოთამაშე, სერვერული ტაიმერები (20 წმ და 180 წმ), გათიშვა = პასუხის გარეშე.</p>
+
+  <div class="card">
+    <div>
+      <label>ოთახის კოდი: <input type="text" id="room" value=""></label>
+      <label>როლი:
+        <label><input type="radio" name="role" value="A" checked> A</label>
+        <label><input type="radio" name="role" value="B"> B</label>
+      </label>
+      <label><input type="checkbox" id="fast"> სწრაფი რეჟიმი (5 / 15 წმ)</label>
+    </div>
+    <button id="connect">დაკავშირება</button>
+    <button id="disconnect" class="sec" disabled>გათიშვა</button>
+    <p style="font-size:13px;opacity:.85;margin:6px 0 0">ორივე მოთამაშეს ერთი და იგივე ოთახის კოდი უნდა ჰქონდეს, ერთს როლი A, მეორეს B.</p>
+  </div>
+
+  <div class="card">
+    <div>მდგომარეობა: <span class="big" id="phase">—</span></div>
+    <div style="margin-top:6px">ზღვარი (რაუნდის მაქსიმუმი): <span class="big" id="hard">—</span></div>
+    <div>პასუხის ფანჯარა (მეტოქის დაფიქსირების შემდეგ): <span class="big" id="fix">—</span></div>
+    <div style="margin-top:10px">
+      <label>lat <input type="number" id="lat" step="0.0001"></label>
+      <label>lng <input type="number" id="lng" step="0.0001"></label>
+      <label>წელი <input type="number" id="year" step="1"></label>
+    </div>
+    <button id="guess" disabled>დაფიქსირება</button>
+  </div>
+
+  <div class="card">
+    <b>დაგვიანება (ბრაუზერი ↔ სერვერი):</b> <span id="rtt">—</span>
+  </div>
+
+  <div id="resultCard" class="card hidden">
+    <b>რაუნდის შედეგი</b>
+    <div id="resultText" style="margin:6px 0"></div>
+    <table id="resultTable"></table>
+  </div>
+
+  <h3>ჟურნალი</h3>
+  <div id="log"></div>
+</div>
+<script>
+  var ws = null, offset = 0, hardDeadline = null, fixDeadline = null, phase = '—', done = false;
+  var rtts = [];
+  var $ = function (id) { return document.getElementById(id); };
+
+  function ts() { var d = new Date(); return d.toTimeString().slice(0, 8) + '.' + String(d.getMilliseconds()).padStart(3, '0'); }
+  function log(t) { var el = $('log'); el.textContent += '[' + ts() + '] ' + t + '\n'; el.scrollTop = el.scrollHeight; }
+
+  function role() { return document.querySelector('input[name=role]:checked').value; }
+
+  // წინასწარ ჩასმული სატესტო პინები (სწორ პასუხთან ახლოს, მაგრამ განსხვავებული)
+  function presets() {
+    if (role() === 'A') { $('lat').value = 41.70; $('lng').value = 44.81; $('year').value = 1990; }
+    else { $('lat').value = 41.65; $('lng').value = 44.75; $('year').value = 2010; }
+  }
+
+  function setPhase(p) {
+    phase = p;
+    var names = { waiting: 'ველოდებით მეორე მოთამაშეს', playing: 'რაუნდი მიმდინარეობს', done: 'რაუნდი დასრულდა' };
+    $('phase').textContent = names[p] || p;
+    $('guess').disabled = !(p === 'playing' && ws && ws.readyState === 1 && !iFixed);
+  }
+  var iFixed = false;
+
+  function fmt(ms) { if (ms === null) return '—'; if (ms < 0) ms = 0; var s = Math.ceil(ms / 1000); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); }
+
+  setInterval(function () {
+    if (phase === 'playing') {
+      var now = Date.now() + offset;
+      $('hard').textContent = hardDeadline ? fmt(hardDeadline - now) : '—';
+      $('fix').textContent = fixDeadline ? fmt(fixDeadline - now) : 'ჯერ არ დაწყებულა';
+    } else {
+      $('hard').textContent = '—'; $('fix').textContent = '—';
+    }
+  }, 200);
+
+  function sendPings() {
+    var n = 0;
+    var iv = setInterval(function () {
+      if (!ws || ws.readyState !== 1 || n >= 10) { clearInterval(iv); return; }
+      ws.send(JSON.stringify({ t: 'ping', c: Date.now() }));
+      n++;
+    }, 300);
+  }
+
+  function showRtt() {
+    if (!rtts.length) return;
+    var s = rtts.slice().sort(function (a, b) { return a - b; });
+    $('rtt').textContent = 'მინ ' + s[0] + ' ms, მედიანა ' + s[Math.floor(s.length / 2)] + ' ms, მაქს ' + s[s.length - 1] + ' ms (' + s.length + ' გაზომვა)';
+  }
+
+  function showResult(m) {
+    $('resultCard').classList.remove('hidden');
+    var reasons = { both: 'ორივემ დააფიქსირა', answer_window: '20-წამიანი ფანჯარა ამოიწურა', hard_cap: 'რაუნდის ზღვარი ამოიწურა' };
+    var txt = 'მიზეზი: ' + (reasons[m.reason] || m.reason) + '. ხანგრძლივობა: ' + (m.durationMs / 1000).toFixed(2) + ' წმ.';
+    if (m.timing) txt += ' ტაიმერის სიზუსტე: სიგნალი დაგვიანდა ' + m.timing.lateMs + ' ms-ით (დაგეგმილი ' + m.timing.kind + ').';
+    $('resultText').textContent = txt;
+    var t = $('resultTable');
+    t.innerHTML = '';
+    var head = document.createElement('tr');
+    ['მოთამაშე', 'პასუხი', 'მანძილი (კმ)', 'base_loss'].forEach(function (h) { var th = document.createElement('th'); th.textContent = h; head.appendChild(th); });
+    t.appendChild(head);
+    ['A', 'B'].forEach(function (r) {
+      var p = m.players[r];
+      var tr = document.createElement('tr');
+      var cells = [r, p.answered ? 'დააფიქსირა' : 'პასუხის გარეშე', p.answered ? p.distanceKm.toFixed(3) : '—', p.answered ? p.baseLoss : '—'];
+      cells.forEach(function (c) { var td = document.createElement('td'); td.textContent = c; tr.appendChild(td); });
+      t.appendChild(tr);
+    });
+  }
+
+  function handle(m) {
+    if (m.serverNow && m.t !== 'pong') { /* სერვერის დრო ჟურნალისთვის */ }
+    if (m.t === 'hello') {
+      iFixed = !!m.youFixed;
+      hardDeadline = m.hardDeadline; fixDeadline = m.fixDeadline;
+      setPhase(m.phase);
+      log('კავშირი დამყარდა როლით ' + m.role + '. მდგომარეობა: ' + m.phase + (m.fast ? ' (სწრაფი რეჟიმი)' : ''));
+      if (m.phase === 'done' && m.result) showResult(m.result);
+    } else if (m.t === 'round_start') {
+      hardDeadline = m.hardDeadline; fixDeadline = null; iFixed = false;
+      $('resultCard').classList.add('hidden');
+      setPhase('playing');
+      log('რაუნდი დაიწყო. ზღვარი ' + (m.hardMs / 1000) + ' წმ, პასუხის ფანჯარა ' + (m.answerMs / 1000) + ' წმ.');
+    } else if (m.t === 'ack') {
+      iFixed = true; fixDeadline = m.fixDeadline; setPhase(phase);
+      log('შენი პასუხი მიღებულია. (მეტოქეს აქვს ' + Math.round((m.fixDeadline - m.serverNow) / 1000) + ' წმ)');
+    } else if (m.t === 'opponent_fixed') {
+      fixDeadline = m.fixDeadline;
+      log('მეტოქემ დააფიქსირა. შენ გაქვს ' + Math.round((m.fixDeadline - m.serverNow) / 1000) + ' წმ.');
+    } else if (m.t === 'result') {
+      done = true; setPhase('done'); showResult(m);
+      log('რაუნდი დასრულდა: ' + m.reason + (m.timing ? ', დაგვიანება ' + m.timing.lateMs + ' ms' : ''));
+    } else if (m.t === 'error') {
+      log('სერვერის პასუხი: ' + m.code);
+    }
+  }
+
+  function connect() {
+    var room = $('room').value.trim();
+    if (!/^[A-Za-z0-9-]{3,32}$/.test(room)) { alert('ოთახის კოდი: 3-32 სიმბოლო (ასოები, ციფრები, ტირე)'); return; }
+    var r = role(), fast = $('fast').checked;
+    location.hash = 'room=' + room + '&role=' + r + (fast ? '&fast=1' : '');
+    var url = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/p0/duel/' + room + '?role=' + r + (fast ? '&fast=1' : '');
+    rtts = []; done = false; iFixed = false;
+    log('ვუკავშირდებით: ოთახი ' + room + ', როლი ' + r);
+    ws = new WebSocket(url);
+    ws.onopen = function () { $('connect').disabled = true; $('disconnect').disabled = false; sendPings(); };
+    ws.onmessage = function (e) {
+      var m = JSON.parse(e.data);
+      if (m.t === 'pong') {
+        var t1 = Date.now(), rtt = t1 - m.c;
+        rtts.push(rtt); offset = m.s - (m.c + t1) / 2; showRtt();
+        return;
+      }
+      handle(m);
+    };
+    ws.onclose = function () {
+      log('კავშირი გაწყდა');
+      $('connect').disabled = false; $('disconnect').disabled = true; $('guess').disabled = true;
+    };
+    ws.onerror = function () { log('კავშირის შეცდომა'); };
+  }
+
+  $('connect').addEventListener('click', connect);
+  $('disconnect').addEventListener('click', function () { if (ws) ws.close(1000, 'manual'); });
+  $('guess').addEventListener('click', function () {
+    ws.send(JSON.stringify({ t: 'guess', lat: parseFloat($('lat').value), lng: parseFloat($('lng').value), year: parseInt($('year').value, 10) }));
+    log('პასუხი გაიგზავნა');
+  });
+  document.querySelectorAll('input[name=role]').forEach(function (el) { el.addEventListener('change', presets); });
+
+  // ოთახის კოდი და როლი ინახება მისამართში, რომ გვერდის განახლებისას თავიდან დაუკავშირდეს (სცენარი 5)
+  (function init() {
+    var h = new URLSearchParams(location.hash.slice(1));
+    $('room').value = h.get('room') || ('room-' + Math.floor(1000 + Math.random() * 9000));
+    if (h.get('role') === 'B') document.querySelector('input[name=role][value=B]').checked = true;
+    if (h.get('fast') === '1') $('fast').checked = true;
+    presets();
+    if (h.get('room')) connect();
+  })();
+</script>
+</body>
+</html>

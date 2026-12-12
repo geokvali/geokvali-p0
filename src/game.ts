@@ -46,3 +46,6 @@ export function yearMax(now: Date = new Date()): number {
   return new Date(now.getTime() + 4 * 3600 * 1000).getUTCFullYear();
 }
 export const YEAR_MIN = -3000;
+
+// სატესტო რაუნდის სწორი პასუხი (მხოლოდ P0 ტესტებისთვის, რეალური რესურსი არ არის)
+export const TEST_ROUND = { lat: 41.6934, lng: 44.8015, year: 2000 };

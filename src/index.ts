@@ -1,10 +1,13 @@
 import { betterAuth } from "better-auth";
 import { Kysely } from "kysely";
 import { D1Dialect } from "kysely-d1";
-import { haversineKm, baseLoss, yearMax, YEAR_MIN } from "./game";
+import { haversineKm, baseLoss, yearMax, YEAR_MIN, TEST_ROUND } from "./game";
+
+export { DuelRoom } from "./duel";
 
 interface Env {
   DB: any;
+  DUEL: any;
   ASSETS: { fetch: (request: Request) => Promise<Response> };
   GOOGLE_CLIENT_ID: string;
   GOOGLE_CLIENT_SECRET: string;
@@ -51,7 +54,6 @@ function json(data: unknown, status = 200): Response {
 
 
 // სატესტო რაუნდი: სწორი პასუხი მხოლოდ სერვერზეა და გამოიგზავნება მხოლოდ პასუხის მიღების შემდეგ
-const TEST_ROUND = { lat: 41.6934, lng: 44.8015, year: 2000 }; // TEST მონაცემი, რეალური რესურსი არ არის
 
 function badRequest(code: string): Response {
   return json({ error: code }, 400);
@@ -69,8 +71,19 @@ async function readJson(request: Request): Promise<any | null> {
   }
 }
 
-async function handleP0(request: Request, url: URL): Promise<Response> {
+async function handleP0(request: Request, url: URL, env: Env): Promise<Response> {
   const path = url.pathname;
+
+  // P0-T4: დუელის ოთახი (WebSocket) — ოთახის კოდი = Durable Object-ის სახელი
+  const duel = path.match(/^\/api\/p0\/duel\/([A-Za-z0-9-]{3,32})$/);
+  if (duel) {
+    if (request.headers.get("Upgrade") !== "websocket") {
+      return new Response("Expected WebSocket", { status: 426 });
+    }
+    const id = env.DUEL.idFromName(duel[1]);
+    const stub = env.DUEL.get(id, { locationHint: "eeur" });
+    return stub.fetch(request);
+  }
 
   // რაუნდის დაწყება: სწორ კოორდინატს, წელს ან სხვა ნიშანს არ შეიცავს
   if (path === "/api/p0/round" && request.method === "GET") {
@@ -121,7 +134,7 @@ export default {
 
     // ---- P0-T3: სერვერული გამოთვლა (მხოლოდ ტესტისთვის) ----
     if (url.pathname.startsWith("/api/p0/")) {
-      return handleP0(request, url);
+      return handleP0(request, url, env);
     }
 
     // Better Auth: /api/auth/* (Google-ით შესვლა, გამოსვლა, სესია)
