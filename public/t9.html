@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="ka">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>GEOKVALI P0-T9</title>
+<link rel="stylesheet" href="/vendor/maplibre-gl.css">
+<style>
+  html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; overscroll-behavior: none; touch-action: manipulation; }
+  body { font-family: Arial, sans-serif; background: #0f4c4c; color: #fff; }
+
+  /* «ფოტოს» ადგილი: სრულეკრანიანი ფონი, რომელზეც შემოწმების სია ჩანს */
+  #photo { position: fixed; top: 0; left: 0; right: 0; bottom: 0; height: 100vh; height: 100dvh;
+           background: linear-gradient(160deg, #0f4c4c, #1a6b6b); overflow-y: auto; -webkit-overflow-scrolling: touch; box-sizing: border-box;
+           padding: 10px 10px 150px 10px; padding-top: calc(10px + env(safe-area-inset-top)); }
+  h1 { color: #e8c15a; margin: 0 0 4px; font-size: 22px; }
+  .hint { font-size: 13px; opacity: .85; margin: 0 0 8px; line-height: 1.4; }
+  .card { background: rgba(0,0,0,.25); border-radius: 10px; padding: 10px; margin-top: 8px; font-size: 14px; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li { padding: 5px 0; border-bottom: 1px solid rgba(255,255,255,.12); line-height: 1.35; }
+  li .m { display: inline-block; width: 22px; font-weight: bold; }
+  li.ok .m { color: #7be0a0; } li.bad .m { color: #ff8a8a; } li.wait .m { color: #e8c15a; }
+  #log { font-family: monospace; font-size: 11px; white-space: pre-wrap; word-break: break-word; max-height: 150px; overflow-y: auto; }
+  #info { font-size: 12px; word-break: break-word; opacity: .9; }
+
+  /* მინი-რუკა */
+  #box { position: fixed; right: 10px; bottom: calc(10px + env(safe-area-inset-bottom)); width: 160px; height: 120px;
+         border-radius: 10px; overflow: hidden; border: 2px solid #e8c15a; background: #dfe9e9; z-index: 10; box-shadow: 0 2px 10px rgba(0,0,0,.4); }
+  #box.big { left: 8px; right: 8px; top: calc(8px + env(safe-area-inset-top)); bottom: calc(8px + env(safe-area-inset-bottom)); width: auto; height: auto; }
+  #map { position: absolute; top: 0; left: 0; right: 0; bottom: 0; }
+  #expand { position: absolute; top: 0; left: 0; right: 0; bottom: 0; z-index: 5; background: transparent; display: flex; align-items: flex-end; justify-content: center; }
+  #expand span { background: #e8c15a; color: #0f4c4c; font-weight: bold; font-size: 13px; padding: 4px 10px; border-radius: 8px 8px 0 0; }
+  #box.big #expand { display: none; }
+  .tools { display: none; }
+  #box.big .tools { display: block; }
+  .btn { position: absolute; z-index: 6; font-size: 16px; font-weight: bold; border: 0; border-radius: 8px; padding: 10px 16px; background: #e8c15a; color: #0f4c4c; }
+  #close { top: 8px; right: 8px; }
+  #guess { bottom: 12px; left: 50%; transform: translateX(-50%); }
+  #hud { position: absolute; z-index: 6; top: 8px; left: 8px; max-width: 60%; background: rgba(255,255,255,.9); color: #0f4c4c; font-size: 12px; padding: 5px 8px; border-radius: 6px; line-height: 1.4; }
+  .pin { width: 22px; height: 22px; border-radius: 50%; background: #d62828; border: 3px solid #fff; box-sizing: border-box; box-shadow: 0 0 4px rgba(0,0,0,.6); pointer-events: none; }
+</style>
+</head>
+<body>
+<div id="photo">
+  <h1>GEOKVALI — P0-T9</h1>
+  <p class="hint">ფოტოს სატესტო ადგილი. ქვედა მარჯვენა კუთხის პატარა რუკაზე დააჭირე «რუკის გახსნა», გადაადგილე, მიაახლოვე ორი თითით და თითით დასვი პინი.</p>
+  <div class="card"><ul id="list">
+    <li id="c_load" class="wait"><span class="m">○</span>რუკა ჩაიტვირთა</li>
+    <li id="c_expand" class="wait"><span class="m">○</span>გაშლისას რუკა არ დარჩა ცარიელი</li>
+    <li id="c_pan" class="wait"><span class="m">○</span>ერთი თითით გადაადგილება</li>
+    <li id="c_pinch" class="wait"><span class="m">○</span>ორი თითით მასშტაბირება</li>
+    <li id="c_pin" class="wait"><span class="m">○</span>პინი დაიდგა (შეხებით)</li>
+    <li id="c_acc" class="wait"><span class="m">○</span>პინის სიზუსტე (შეხებასა და პინს შორის)</li>
+    <li id="c_orient" class="wait"><span class="m">○</span>ეკრანის შეტრიალებისას რუკა მოერგო</li>
+    <li id="c_norot" class="wait"><span class="m">○</span>ბრუნვა გამორთულია (ჩრდილოეთი ყოველთვის ზევითაა)</li>
+  </ul></div>
+  <div class="card" id="info">—</div>
+  <div class="card"><div id="log"></div></div>
+</div>
+
+<div id="box">
+  <div id="map"></div>
+  <div id="expand"><span>რუკის გახსნა</span></div>
+  <div class="tools">
+    <div id="hud">დასვი პინი</div>
+    <button id="close" class="btn">დახურვა</button>
+    <button id="guess" class="btn">დაფიქსირება</button>
+  </div>
+</div>
+
+<script src="/vendor/maplibre-gl.js"></script>
+<script>
+  var $ = function (id) { return document.getElementById(id); };
+  var TARGET = { lat: 41.6934, lng: 44.8015 };   // სატესტო წერტილი (თბილისი)
+  var tInit = performance.now();
+  var isOpen = false, marker = null, lastClick = null;
+
+  function ts() { var d = new Date(); return d.toTimeString().slice(0, 8) + '.' + String(d.getMilliseconds()).padStart(3, '0'); }
+  function log(t) { var el = $('log'); el.textContent += '[' + ts() + '] ' + t + '\n'; el.scrollTop = el.scrollHeight; }
+
+  function mark(id, ok, text) {
+    var li = $('c_' + id);
+    li.className = ok ? 'ok' : 'bad';
+    li.innerHTML = '<span class="m">' + (ok ? '✔' : '✘') + '</span>';
+    li.appendChild(document.createTextNode(text));
+  }
+  function markOnce(id, ok, text) { if (!$('c_' + id).classList.contains('ok')) mark(id, ok, text); }
+
+  function haversineKm(lat1, lng1, lat2, lng2) {
+    var r = Math.PI / 180, dLat = (lat2 - lat1) * r, dLng = (lng2 - lng1) * r;
+    var a = Math.sin(dLat / 2) * Math.sin(dLat / 2) + Math.cos(lat1 * r) * Math.cos(lat2 * r) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+    return 2 * 6371 * Math.asin(Math.min(1, Math.sqrt(a)));
+  }
+
+  // ---- მოწყობილობის ინფორმაცია ----
+  (function () {
+    var gl = '—';
+    try {
+      var c = document.createElement('canvas');
+      gl = c.getContext('webgl2') ? 'WebGL 2' : (c.getContext('webgl') ? 'WebGL 1' : 'WebGL არ არის');
+    } catch (e) { gl = 'შეცდომა: ' + e; }
+    $('info').textContent = navigator.userAgent + ' | ეკრანი ' + window.innerWidth + '×' + window.innerHeight +
+      ' | DPR ' + window.devicePixelRatio + ' | ' + gl + ' | MapLibre ' + maplibregl.getVersion();
+  })();
+
+  // ---- რუკა ----
+  var map = new maplibregl.Map({
+    container: 'map',
+    style: 'https://tiles.openfreemap.org/styles/liberty',
+    center: [43.5, 42.0], zoom: 6, minZoom: 3, maxZoom: 19,
+    dragRotate: false, pitchWithRotate: false, touchPitch: false,
+    attributionControl: { compact: true }
+  });
+  map.touchZoomRotate.disableRotation();
+
+  map.on('error', function (e) { log('რუკის შეცდომა: ' + (e && e.error && e.error.message ? e.error.message : e)); });
+  map.once('idle', function () {
+    var ms = Math.round(performance.now() - tInit);
+    mark('load', map.areTilesLoaded(), 'რუკა ჩაიტვირთა ' + ms + ' ms-ში' + (map.areTilesLoaded() ? '' : ' (ტაილები არ ჩატვირთულა)'));
+    log('idle: ' + ms + ' ms');
+  });
+  setTimeout(function () {
+    if ($('c_load').classList.contains('wait')) mark('load', false, 'რუკა 15 წამში არ ჩაიტვირთა');
+  }, 15000);
+
+  // ---- გახსნა / დახურვა (:hover-ის ნაცვლად ღილაკი) ----
+  function sizeCheck(tag) {
+    var cvs = map.getCanvas(), box = $('box');
+    var ok = Math.abs(cvs.clientWidth - box.clientWidth) <= 2 && Math.abs(cvs.clientHeight - box.clientHeight) <= 2 && cvs.width > 0 && map.loaded();
+    return { ok: ok, text: tag + ': ყუთი ' + box.clientWidth + '×' + box.clientHeight + ', რუკა ' + cvs.clientWidth + '×' + cvs.clientHeight };
+  }
+  function setOpen(open) {
+    isOpen = open;
+    $('box').classList.toggle('big', open);
+    map.resize();
+    requestAnimationFrame(function () { map.resize(); });
+    setTimeout(function () {
+      map.resize();
+      var r = sizeCheck(open ? 'გაშლა' : 'დაპატარავება');
+      log(r.text + (r.ok ? ' ✔' : ' ✘'));
+      if (open) markOnce('expand', r.ok, r.text);
+    }, 400);
+  }
+  $('expand').addEventListener('click', function () { setOpen(true); });
+  $('close').addEventListener('click', function () { setOpen(false); });
+
+  // ---- ერთი თითით გადაადგილება ----
+  map.on('dragend', function () {
+    markOnce('pan', true, 'გადაადგილება მუშაობს');
+  });
+
+  // ---- ორი თითით მასშტაბირება ----
+  var pinchStartZoom = null;
+  $('box').addEventListener('touchstart', function (e) {
+    if (e.touches.length >= 2 && pinchStartZoom === null) pinchStartZoom = map.getZoom();
+  }, { passive: true });
+  $('box').addEventListener('touchend', function (e) {
+    if (e.touches.length < 2 && pinchStartZoom !== null) {
+      var d = map.getZoom() - pinchStartZoom;
+      pinchStartZoom = null;
+      if (Math.abs(d) > 0.15) {
+        markOnce('pinch', true, 'ორი თითით მასშტაბირება მუშაობს (' + (d > 0 ? '+' : '') + d.toFixed(2) + ' დონე)');
+        log('pinch: ' + d.toFixed(2));
+      }
+    }
+  }, { passive: true });
+
+  // ---- ბრუნვა გამორთულია ----
+  map.on('rotate', function () {
+    if (Math.abs(map.getBearing()) > 0.5) mark('norot', false, 'რუკა შეტრიალდა (bearing ' + map.getBearing().toFixed(1) + ')');
+  });
+
+  // ---- პინი ----
+  map.on('click', function (e) {
+    if (!isOpen) return;
+    lastClick = e.point;
+    if (!marker) {
+      var el = document.createElement('div'); el.className = 'pin';
+      marker = new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat(e.lngLat).addTo(map);
+    } else {
+      marker.setLngLat(e.lngLat);
+    }
+    var p = map.project(marker.getLngLat());
+    var gap = Math.hypot(p.x - e.point.x, p.y - e.point.y);
+    $('hud').textContent = 'პინი: ' + e.lngLat.lat.toFixed(5) + ', ' + e.lngLat.lng.toFixed(5) + ' | z ' + map.getZoom().toFixed(1) + ' | ცდომილება ' + gap.toFixed(2) + ' px';
+    markOnce('pin', true, 'პინი დაიდგა: ' + e.lngLat.lat.toFixed(4) + ', ' + e.lngLat.lng.toFixed(4));
+    mark('acc', gap < 1.5, 'პინის სიზუსტე: ' + gap.toFixed(2) + ' px (z ' + map.getZoom().toFixed(1) + ')');
+    log('pin: ' + e.lngLat.lat.toFixed(5) + ', ' + e.lngLat.lng.toFixed(5) + ', gap ' + gap.toFixed(2) + ' px');
+  });
+
+  $('guess').addEventListener('click', function () {
+    if (!marker) { $('hud').textContent = 'ჯერ დასვი პინი'; return; }
+    var ll = marker.getLngLat();
+    var km = haversineKm(ll.lat, ll.lng, TARGET.lat, TARGET.lng);
+    $('hud').textContent = 'მანძილი სატესტო წერტილამდე: ' + km.toFixed(2) + ' კმ';
+    log('დაფიქსირება: ' + km.toFixed(3) + ' კმ');
+  });
+
+  // ---- ეკრანის შეტრიალება / ზომის ცვლილება ----
+  var lastW = window.innerWidth, lastH = window.innerHeight;
+  function onResize() {
+    var w = window.innerWidth, h = window.innerHeight;
+    if (w === lastW && h === lastH) return;
+    var orientationChange = (w > h) !== (lastW > lastH);
+    lastW = w; lastH = h;
+    map.resize();
+    setTimeout(function () {
+      map.resize();
+      var r = sizeCheck('ეკრანი ' + w + '×' + h);
+      log('resize: ' + r.text + (r.ok ? ' ✔' : ' ✘'));
+      if (isOpen && orientationChange) mark('orient', r.ok, 'შეტრიალების შემდეგ ' + r.text);
+    }, 450);
+  }
+  window.addEventListener('resize', onResize);
+  window.addEventListener('orientationchange', onResize);
+
+  // ---- ცოცხალი სტატუსი ----
+  var statusT = 0;
+  map.on('move', function () {
+    var n = Date.now();
+    if (n - statusT < 400) return;
+    statusT = n;
+    if (marker && isOpen) {
+      var ll = marker.getLngLat();
+      $('hud').textContent = 'პინი: ' + ll.lat.toFixed(5) + ', ' + ll.lng.toFixed(5) + ' | z ' + map.getZoom().toFixed(1);
+    }
+  });
+  map.on('moveend', function () {
+    if ($('c_pinch').classList.contains('ok') && Math.abs(map.getBearing()) < 0.5) {
+      markOnce('norot', true, 'ბრუნვა გამორთულია, bearing = ' + map.getBearing().toFixed(1));
+    }
+  });
+  log('გვერდი დაიტვირთა, MapLibre ' + maplibregl.getVersion());
+</script>
+</body>
+</html>
