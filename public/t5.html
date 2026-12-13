@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="ka">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GEOKVALI P0-T5</title>
+<style>
+  body { margin: 0; padding: 16px; font-family: Arial, sans-serif; background: #0f4c4c; color: #fff; }
+  .wrap { max-width: 900px; margin: 0 auto; }
+  h1 { color: #e8c15a; margin: 0 0 4px; }
+  .card { background: rgba(255,255,255,.08); border-radius: 10px; padding: 12px; margin-top: 12px; font-size: 14px; line-height: 1.5; }
+  button { font-size: 15px; padding: 10px 14px; border: 0; border-radius: 8px; background: #e8c15a; color: #0f4c4c; font-weight: bold; cursor: pointer; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 8px; }
+  th, td { text-align: left; padding: 6px; border-bottom: 1px solid rgba(255,255,255,.2); }
+  tr.daily td { background: rgba(232,193,90,.18); font-weight: bold; }
+  .ok { color: #7be0a0; font-weight: bold; } .bad { color: #ff8a8a; font-weight: bold; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>GEOKVALI — P0-T5</h1>
+  <p>Cron Trigger: ყოველდღიური დავალება 20:00 UTC-ზე (= 00:00 თბილისის დროით). მოყვითალო სტრიქონები რეალური ყოველდღიური გაშვებებია, დანარჩენი დროებითი 15-წუთიანი ტესტია.</p>
+  <button id="reload">განახლება</button>
+  <div class="card" id="summary">იტვირთება…</div>
+  <table id="tbl" style="display:none">
+    <thead><tr><th>გრაფიკი</th><th>დაგეგმილი (თბილისი)</th><th>რეალურად (თბილისი)</th><th>დაგვიანება (ms)</th><th>მომხმარებლები</th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+</div>
+<script>
+  var fmt = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Tbilisi', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+  function tb(iso) { return fmt.format(new Date(iso)).replace(',', ''); }
+
+  function load() {
+    fetch('/api/p0/cron-log').then(function (r) { return r.json(); }).then(function (d) {
+      var rows = d.rows || [];
+      var daily = rows.filter(function (r) { return r.cron === '0 20 * * *'; });
+      var quick = rows.filter(function (r) { return r.cron !== '0 20 * * *'; });
+      var s = $('summary');
+      var late = rows.map(function (r) { return r.late_ms; });
+      var maxLate = late.length ? Math.max.apply(null, late) : null;
+      var html = 'ახლა: ' + tb(d.now) + ' (თბილისი). ';
+      html += 'ყოველდღიური გაშვებები (20:00 UTC): <b class="' + (daily.length ? 'ok' : 'bad') + '">' + daily.length + '</b>. ';
+      html += 'დროებითი 15-წუთიანი გაშვებები: <b>' + quick.length + '</b>. ';
+      html += maxLate === null ? 'ჩანაწერები ჯერ არ არის.' : 'ყველაზე დიდი დაგვიანება: <b>' + maxLate + ' ms</b>.';
+      s.innerHTML = html;
+      var tbody = $('rows'); tbody.innerHTML = '';
+      rows.forEach(function (r) {
+        var tr = document.createElement('tr');
+        if (r.cron === '0 20 * * *') tr.className = 'daily';
+        [r.cron === '0 20 * * *' ? 'ყოველდღიური 20:00 UTC' : '15 წუთი (დროებითი)', tb(r.scheduled_at), tb(r.fired_at), r.late_ms, r.users === null ? '—' : r.users].forEach(function (t) {
+          var td = document.createElement('td'); td.textContent = t; tr.appendChild(td);
+        });
+        tbody.appendChild(tr);
+      });
+      $('tbl').style.display = rows.length ? '' : 'none';
+    }).catch(function (e) { $('summary').textContent = 'შეცდომა: ' + e; });
+  }
+  function $(id) { return document.getElementById(id); }
+  $('reload').addEventListener('click', load);
+  load();
+</script>
+</body>
+</html>

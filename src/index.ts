@@ -87,6 +87,18 @@ async function readJson(request: Request): Promise<any | null> {
 async function handleP0(request: Request, url: URL, env: Env): Promise<Response> {
   const path = url.pathname;
 
+  // P0-T5: დაგეგმილი დავალების ჟურნალი
+  if (path === "/api/p0/cron-log" && request.method === "GET") {
+    try {
+      const r = await env.DB.prepare(
+        "select id, cron, scheduled_at, fired_at, late_ms, users from cron_log order by id desc limit 40"
+      ).all();
+      return json({ now: new Date().toISOString(), rows: r.results });
+    } catch {
+      return json({ now: new Date().toISOString(), rows: [] });
+    }
+  }
+
   // P0-T6: სურათები D1-დან
   if (path.startsWith("/api/p0/img") || path === "/api/p0/cachetest") {
     return handleImages(request, url, env, () => isAdminRequest(request, env, url.origin));
@@ -146,7 +158,32 @@ async function handleP0(request: Request, url: URL, env: Env): Promise<Response>
   return json({ error: "NOT_FOUND" }, 404);
 }
 
+
+// P0-T5: ყოველდღიური დავალების ტესტი. ყოველ გაშვებაზე ჟურნალში ვწერთ დაგეგმილ და რეალურ დროს.
+async function runCron(env: Env, cron: string, scheduledAt: number, firedAt: number): Promise<void> {
+  await env.DB.prepare(
+    "create table if not exists cron_log (id integer primary key autoincrement, cron text not null, scheduled_at text not null, fired_at text not null, late_ms integer not null, users integer)"
+  ).run();
+  // პატარა «რეალური» სამუშაო: ვითვლით მომხმარებლებს (მაგალითად ლიდერბორდის გადათვლის ნაცვლად)
+  let users: number | null = null;
+  try {
+    const u: any = await env.DB.prepare("select count(*) as n from user").first();
+    users = u ? Number(u.n) : null;
+  } catch {
+    users = null;
+  }
+  await env.DB.prepare(
+    "insert into cron_log (cron, scheduled_at, fired_at, late_ms, users) values (?, ?, ?, ?, ?)"
+  ).bind(cron, new Date(scheduledAt).toISOString(), new Date(firedAt).toISOString(), firedAt - scheduledAt, users).run();
+  // ცხრილი არ გაიზარდოს: ბოლო ~500 ჩანაწერი საკმარისია
+  await env.DB.prepare("delete from cron_log where id <= (select max(id) from cron_log) - 500").run();
+}
+
 export default {
+  async scheduled(controller: any, env: Env): Promise<void> {
+    await runCron(env, controller.cron, controller.scheduledTime, Date.now());
+  },
+
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
 
