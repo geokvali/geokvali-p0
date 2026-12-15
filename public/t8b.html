@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="ka">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GEOKVALI P0-T8b</title>
+<style>
+  body { margin: 0; padding: 16px; font-family: Arial, sans-serif; background: #0f4c4c; color: #fff; }
+  .wrap { max-width: 1000px; margin: 0 auto; }
+  h1 { color: #e8c15a; margin: 0 0 4px; }
+  .card { background: rgba(255,255,255,.08); border-radius: 10px; padding: 12px; margin-top: 12px; font-size: 14px; line-height: 1.5; }
+  button { font-size: 16px; padding: 10px 16px; margin: 4px 8px 4px 0; border: 0; border-radius: 8px; background: #e8c15a; color: #0f4c4c; font-weight: bold; cursor: pointer; }
+  button.sec { background: transparent; color: #fff; border: 1px solid #fff; }
+  button:disabled { opacity: .4; cursor: default; }
+  input[type=number] { font-size: 16px; padding: 8px; border-radius: 6px; border: 0; width: 80px; }
+  label { margin-right: 14px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; margin-top: 8px; }
+  th, td { text-align: left; padding: 5px; border-bottom: 1px solid rgba(255,255,255,.2); vertical-align: top; }
+  .ok { color: #7be0a0; font-weight: bold; } .bad { color: #ff8a8a; font-weight: bold; }
+  #log { font-family: monospace; font-size: 12px; white-space: pre-wrap; word-break: break-word; max-height: 220px; overflow-y: auto; background: rgba(0,0,0,.3); padding: 8px; border-radius: 8px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>GEOKVALI — P0-T8b</h1>
+  <p>სტაბილური კავშირების ტესტი: კავშირები ნელა იქმნება და მერე ერთსა და იმავე ოთახებში ზედიზედ თამაშობენ რაუნდებს (როგორც რეალურ დუელში). გვერდი წინა პლანზე დატოვე.</p>
+  <div class="card">
+    <label>კავშირების რაოდენობა: <input type="number" id="sockets" value="100" min="2" step="2"></label>
+    <label>სტაბილური ფაზა (წმ): <input type="number" id="steady" value="180" min="10"></label>
+    <label>სურათის ID: <input type="number" id="imgid" value="2" min="1"></label>
+    <div style="margin-top:8px">
+      <button id="start">დაწყება</button>
+      <button id="stop" class="sec" disabled>შეჩერება</button>
+    </div>
+    <div id="status" style="margin-top:6px">მზადაა.</div>
+  </div>
+
+  <div class="card">
+    <b>შედეგები</b>
+    <table>
+      <thead><tr>
+        <th>ფაზა</th><th>კავშირი (ms)<br>მედ / p95 / მაქს</th><th>«ack» (ms)<br>მედ / p95 / მაქს</th><th>შედეგი (ms)<br>მედ / p95 / მაქს</th>
+        <th>ახალი რაუნდი «next»→დაწყება (ms)<br>მედ / p95 / მაქს</th><th>ტაიმერის დაგვიანება (ms)<br>მედ / მაქს</th><th>სურათი HTTP (ms)<br>მედ / p95 / მაქს / შეცდ.</th><th>/api/me (ms)<br>მედ / p95 / შეცდ.</th>
+      </tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <div id="counters" style="margin-top:8px"></div>
+    <div id="verdict" style="margin-top:10px;font-size:15px"></div>
+  </div>
+
+  <div class="card"><b>ჟურნალი</b><div id="log"></div></div>
+</div>
+<script>
+  var $ = function (id) { return document.getElementById(id); };
+  var RUN = Math.random().toString(36).slice(2, 7);
+  var QUICK = /[?&]quick=1/.test(location.search);
+  var THINK = QUICK ? [300, 900] : [2000, 6000];
+  var RAMP_MS = QUICK ? 120 : 1000;
+
+  var stopFlag = false, finished = false, running = false, steady = false;
+  var conns = [], timers = [];
+  var N = 0, readyCount = 0, steadyStartAt = 0;
+  var cnt = { connectFail: 0, startFail: 0, unexpectedClose: 0, nextFail: 0, roundFail: 0, rooms: 0, serverErrors: 0, roundsRamp: 0, roundsSteady: 0 };
+  var S = { ramp: seg(), steady: seg() };
+  function seg() { return { connect: [], ack: [], bres: [], late: [], single: [], next: [], img: [], me: [], imgErr: 0, meErr: 0 }; }
+  function cur() { return steady ? S.steady : S.ramp; }
+
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  function rand(a, b) { return Math.round(a + Math.random() * (b - a)); }
+  function ts() { var d = new Date(); return d.toTimeString().slice(0, 8) + '.' + String(d.getMilliseconds()).padStart(3, '0'); }
+  function log(t) { var el = $('log'); el.textContent += '[' + ts() + '] ' + t + '\n'; el.scrollTop = el.scrollHeight; }
+  function pct(arr, p) {
+    var a = arr.filter(function (x) { return x !== null && x !== undefined; }).sort(function (x, y) { return x - y; });
+    if (!a.length) return null;
+    return a[Math.min(a.length - 1, Math.floor(a.length * p))];
+  }
+  function f(x) { return x === null ? '—' : Math.round(x); }
+  function triple(arr) { return f(pct(arr, 0.5)) + ' / ' + f(pct(arr, 0.95)) + ' / ' + f(pct(arr, 1)); }
+
+  // ---- კავშირი ----
+  function Conn(room, role) {
+    var self = this;
+    this.q = []; this.w = []; this.closed = false; this.err = false; this.byUs = false; this.helloMs = null; this.t0 = performance.now();
+    var url = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/p0/duel/' + room + '?role=' + role + '&fast=1';
+    var ws = new WebSocket(url);
+    this.ws = ws;
+    conns.push(this);
+    ws.onmessage = function (e) {
+      var m; try { m = JSON.parse(e.data); } catch (x) { return; }
+      m._t = performance.now();
+      if (m.t === 'hello' && self.helloMs === null) self.helloMs = m._t - self.t0;
+      if (m.t === 'error') { cnt.serverErrors++; return; }
+      if (m.t === 'hello' || m.t === 'round_start' || m.t === 'ack' || m.t === 'result') { self.q.push(m); self.flush(); }
+    };
+    ws.onclose = function () {
+      self.closed = true;
+      if (!self.byUs && steady && !finished) cnt.unexpectedClose++;
+      self.flush();
+    };
+    ws.onerror = function () { self.err = true; self.flush(); };
+  }
+  Conn.prototype.flush = function () {
+    for (var i = this.w.length - 1; i >= 0; i--) {
+      var w = this.w[i], idx = -1;
+      for (var j = 0; j < this.q.length; j++) { if (this.q[j].t === w.type) { idx = j; break; } }
+      if (idx >= 0) { var m = this.q.splice(idx, 1)[0]; clearTimeout(w.timer); this.w.splice(i, 1); w.resolve(m); }
+      else if (this.closed || this.err) { clearTimeout(w.timer); this.w.splice(i, 1); w.resolve({ fail: 'closed' }); }
+    }
+  };
+  Conn.prototype.waitFor = function (type, ms) {
+    var self = this;
+    return new Promise(function (resolve) {
+      var w = { type: type, resolve: resolve };
+      w.timer = setTimeout(function () { var k = self.w.indexOf(w); if (k >= 0) self.w.splice(k, 1); resolve({ fail: 'timeout' }); }, ms);
+      self.w.push(w); self.flush();
+    });
+  };
+  Conn.prototype.send = function (o) { try { this.ws.send(JSON.stringify(o)); } catch (e) { /* ignore */ } };
+  Conn.prototype.close = function () { this.byUs = true; try { this.ws.close(1000, 'done'); } catch (e) { /* ignore */ } };
+
+  // ---- ერთი ოთახი: ერთხელ ვუკავშირდებით, მერე ბევრ რაუნდს ვთამაშობთ ----
+  async function roomMain(idx) {
+    var kind = idx % 2 === 0 ? 'both' : 'single';
+    var room = 't8b-' + RUN + '-' + idx;
+    cnt.rooms++;
+    var A = new Conn(room, 'A'), B = new Conn(room, 'B');
+    var ha = await A.waitFor('hello', 20000), hb = await B.waitFor('hello', 20000);
+    if (ha.fail || hb.fail) { cnt.connectFail++; A.close(); B.close(); return; }
+    S.ramp.connect.push(A.helloMs, B.helloMs);
+    var ra = await A.waitFor('round_start', 15000), rb = await B.waitFor('round_start', 15000);
+    if (ra.fail || rb.fail) { cnt.startFail++; A.close(); B.close(); return; }
+    readyCount++;
+    if (readyCount === N / 2) markSteady('ყველა ოთახი მზადაა');
+    var roundNo = ra.roundNo || 1;
+
+    while (!stopFlag && !finished) {
+      await sleep(rand(THINK[0], THINK[1]));
+      if (stopFlag || finished) break;
+      var seg1 = cur();
+      var tA = performance.now();
+      A.send({ t: 'guess', lat: 41.7, lng: 44.81, year: 1990 });
+      var ack = await A.waitFor('ack', 5000);
+      if (ack.fail) { cnt.roundFail++; break; }
+      seg1.ack.push(ack._t - tA);
+
+      if (kind === 'both') {
+        await sleep(rand(200, 1000));
+        var tB = performance.now();
+        B.send({ t: 'guess', lat: 41.65, lng: 44.75, year: 2010 });
+        var res = await B.waitFor('result', 8000);
+        if (res.fail || res.reason !== 'both') { cnt.roundFail++; break; }
+        seg1.bres.push(res._t - tB);
+        var resA = await A.waitFor('result', 8000);
+        if (resA.fail) { cnt.roundFail++; break; }
+      } else {
+        var tS = performance.now();
+        var res2 = await A.waitFor('result', 15000);
+        if (res2.fail || res2.reason !== 'answer_window') { cnt.roundFail++; break; }
+        seg1.single.push(res2._t - tS);
+        seg1.late.push(res2.timing ? res2.timing.lateMs : null);
+        var resB = await B.waitFor('result', 8000);
+        if (resB.fail) { cnt.roundFail++; break; }
+      }
+      if (steady) cnt.roundsSteady++; else cnt.roundsRamp++;
+
+      if (stopFlag || finished) break;
+      await sleep(rand(100, 300));
+      var tN = performance.now();
+      A.send({ t: 'next', round: roundNo }); B.send({ t: 'next', round: roundNo });
+      var n1 = await A.waitFor('round_start', 10000), n2 = await B.waitFor('round_start', 10000);
+      if (n1.fail || n2.fail) { cnt.nextFail++; break; }
+      cur().next.push(n1._t - tN);
+      roundNo = n1.roundNo || roundNo + 1;
+    }
+    A.close(); B.close();
+  }
+
+  // ---- ფონური HTTP ----
+  function startBackground() {
+    var n = 0, imgId = parseInt($('imgid').value, 10) || 2;
+    timers.push(setInterval(function () {
+      n++; var t = performance.now(), sg = cur();
+      fetch('/api/p0/img/' + imgId + '?m=b64bin&n=' + RUN + n, { cache: 'no-store' })
+        .then(function (r) { return r.arrayBuffer().then(function () { if (!r.ok) sg.imgErr++; else sg.img.push(performance.now() - t); }); })
+        .catch(function () { sg.imgErr++; });
+    }, 333));
+    timers.push(setInterval(function () {
+      var t = performance.now(), sg = cur();
+      fetch('/api/me', { cache: 'no-store' })
+        .then(function (r) { return r.json().then(function () { if (!r.ok) sg.meErr++; else sg.me.push(performance.now() - t); }); })
+        .catch(function () { sg.meErr++; });
+    }, 500));
+  }
+
+  function markSteady(why) {
+    if (steady) return;
+    steady = true; steadyStartAt = Date.now();
+    log('სტაბილური ფაზა დაიწყო (' + why + '), ღია კავშირები: ' + conns.filter(function (c) { return !c.closed; }).length);
+  }
+
+  // ---- ჩვენება ----
+  function row(id, name, sg) {
+    var tr = $(id);
+    if (!tr) { tr = document.createElement('tr'); tr.id = id; $('rows').appendChild(tr); }
+    var cells = [name, triple(sg.connect), triple(sg.ack), triple(sg.bres), triple(sg.next),
+      f(pct(sg.late, 0.5)) + ' / ' + f(pct(sg.late, 1)),
+      triple(sg.img) + ' / ' + sg.imgErr, f(pct(sg.me, 0.5)) + ' / ' + f(pct(sg.me, 0.95)) + ' / ' + sg.meErr];
+    tr.innerHTML = '';
+    cells.forEach(function (c) { var td = document.createElement('td'); td.textContent = c; tr.appendChild(td); });
+  }
+  function render() {
+    row('r1', 'ზრდა (ramp)', S.ramp);
+    row('r2', 'სტაბილური', S.steady);
+    var open = conns.filter(function (c) { return !c.closed; }).length;
+    $('counters').textContent = 'ღია კავშირი ახლა: ' + open + ' | ოთახები: ' + cnt.rooms + ' | დაკავშირების შეცდომა: ' + cnt.connectFail +
+      ' | უეცარი გათიშვა: ' + cnt.unexpectedClose + ' | რაუნდის შეცდომა: ' + cnt.roundFail + ' | next შეცდომა: ' + cnt.nextFail +
+      ' | რაუნდები (ramp/სტაბილური): ' + cnt.roundsRamp + ' / ' + cnt.roundsSteady + ' | სერვერის შეცდ. შეტყობინება: ' + cnt.serverErrors;
+  }
+
+  function verdict() {
+    var sg = S.steady, notes = [];
+    var bad = cnt.connectFail + cnt.startFail + cnt.unexpectedClose + cnt.roundFail + cnt.nextFail + sg.imgErr + sg.meErr + S.ramp.imgErr + S.ramp.meErr;
+    if (bad > 0) notes.push('შეცდომები: ' + bad);
+    [['ack', sg.ack], ['შედეგი', sg.bres], ['next', sg.next]].forEach(function (p) {
+      var v = pct(p[1], 0.95); if (v !== null && v >= 500) notes.push(p[0] + ' p95 = ' + Math.round(v) + ' ms');
+    });
+    var c95 = pct(S.ramp.connect, 0.95);
+    var el = $('verdict');
+    el.className = notes.length ? 'bad' : 'ok';
+    el.textContent = (notes.length ? '✘ ყურადღება: ' + notes.join('; ') : '✔ 0 შეცდომა, სტაბილური ფაზის p95 < 500 ms') +
+      (c95 !== null ? ' | დაკავშირება p95: ' + Math.round(c95) + ' ms' : '');
+  }
+
+  async function runAll() {
+    running = true; stopFlag = false; finished = false; steady = false; readyCount = 0; conns = [];
+    cnt = { connectFail: 0, startFail: 0, unexpectedClose: 0, nextFail: 0, roundFail: 0, rooms: 0, serverErrors: 0, roundsRamp: 0, roundsSteady: 0 };
+    S = { ramp: seg(), steady: seg() };
+    $('rows').innerHTML = ''; $('verdict').textContent = ''; $('log').textContent = '';
+    $('start').disabled = true; $('stop').disabled = false;
+    N = Math.max(2, Math.floor((parseInt($('sockets').value, 10) || 100) / 2) * 2);
+    var steadyS = QUICK ? 15 : (parseInt($('steady').value, 10) || 180);
+    var rooms = N / 2, tStart = new Date();
+    log('ტესტი დაიწყო (' + tStart.toTimeString().slice(0, 8) + '), კავშირი ' + N + ' (' + rooms + ' ოთახი), სტაბილური ' + steadyS + ' წმ, run ' + RUN + (QUICK ? ' [სწრაფი]' : ''));
+    $('status').textContent = 'კავშირების ზრდა…';
+    startBackground();
+    var live = setInterval(render, 1000);
+    var loops = [];
+    for (var i = 0; i < rooms; i++) {
+      (function (idx) { loops.push(sleep(idx * RAMP_MS).then(function () { if (!stopFlag) return roomMain(idx); })); })(i);
+    }
+    // თუ ვინმე ვერ დაუკავშირდა, სტაბილურ ფაზას მაინც ვიწყებთ
+    var grace = setTimeout(function () { markSteady('ლოდინის დრო გავიდა'); }, rooms * RAMP_MS + 30000);
+    while (!steady && !stopFlag) await sleep(500);
+    clearTimeout(grace);
+    $('status').textContent = 'სტაბილური ფაზა მიმდინარეობს (' + steadyS + ' წმ)…';
+    var end = Date.now() + steadyS * 1000;
+    while (Date.now() < end && !stopFlag) await sleep(500);
+    finished = true;
+    $('status').textContent = 'ვასრულებთ…';
+    await Promise.race([Promise.all(loops), sleep(25000)]);
+    conns.forEach(function (c) { c.close(); });
+    timers.forEach(clearInterval); timers = [];
+    clearInterval(live); render(); verdict();
+    var tEnd = new Date();
+    log('ტესტი დასრულდა (' + tEnd.toTimeString().slice(0, 8) + ')');
+    $('status').textContent = 'დასრულდა. დაიწყო ' + tStart.toTimeString().slice(0, 8) + ', დასრულდა ' + tEnd.toTimeString().slice(0, 8) + ' (შენი ადგილობრივი დრო). ეს დროები გამოიყენე Cloudflare-ის გრაფიკებზე.';
+    $('start').disabled = false; $('stop').disabled = true; running = false;
+  }
+
+  $('start').addEventListener('click', function () { if (!running) runAll(); });
+  $('stop').addEventListener('click', function () { stopFlag = true; log('შეჩერება მოთხოვნილია…'); });
+</script>
+</body>
+</html>

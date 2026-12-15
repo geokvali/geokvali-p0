@@ -9,6 +9,7 @@ import { baseLoss, haversineKm, yearMax, YEAR_MIN, TEST_ROUND } from "./game";
 type Role = "A" | "B";
 interface Guess { lat: number; lng: number; year: number; at: number }
 interface State {
+  roundNo: number;
   phase: "waiting" | "playing" | "done";
   fast: boolean;
   answerMs: number;
@@ -25,6 +26,7 @@ interface State {
 
 function newState(fast: boolean): State {
   return {
+    roundNo: 1,
     phase: "waiting",
     fast,
     answerMs: fast ? 5000 : 20000,
@@ -61,6 +63,7 @@ export class DuelRoom extends DurableObject {
     return {
       t: "hello",
       role,
+      roundNo: s.roundNo ?? 1,
       serverNow: Date.now(),
       phase: s.phase,
       fast: s.fast,
@@ -132,6 +135,7 @@ export class DuelRoom extends DurableObject {
     await this.save();
     this.broadcast({
       t: "round_start",
+      roundNo: s.roundNo ?? 1,
       serverNow: now,
       startedAt: s.startedAt,
       hardDeadline: s.hardDeadline,
@@ -153,6 +157,24 @@ export class DuelRoom extends DurableObject {
     }
     if (m.t === "guess") {
       await this.handleGuess(ws, role, m);
+      return;
+    }
+    if (m.t === "next") {
+      await this.handleNext(m);
+    }
+  }
+
+  // P0-T8b: იმავე ოთახში შემდეგი რაუნდი. ორივე მოთამაშე შეიძლება გაგზავნოს «next»:
+  // პირველი გადატვირთავს, მეორე (იგივე რაუნდის ნომრით) უკვე იგნორირებულია.
+  async handleNext(m: any) {
+    const s = this.s;
+    const cur = s.roundNo ?? 1;
+    if (s.phase !== "done" || m.round !== cur) return;
+    this.s = newState(s.fast);
+    this.s.roundNo = cur + 1;
+    await this.save();
+    if (this.ctx.getWebSockets("A").length > 0 && this.ctx.getWebSockets("B").length > 0) {
+      await this.startRound();
     }
   }
 
@@ -224,6 +246,7 @@ export class DuelRoom extends DurableObject {
     }
     s.phase = "done";
     s.result = {
+      roundNo: s.roundNo ?? 1,
       reason,
       endedAt: now,
       startedAt: s.startedAt,
